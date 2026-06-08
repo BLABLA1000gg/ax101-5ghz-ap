@@ -1,0 +1,27 @@
+From 642b7ea3ac41530337f02bec403fdaa32a372725 Mon Sep 17 00:00:00 2001
+From: anonymous
+Date: Sat, 6 Jun 2026 19:44:30 +0200
+Subject: [PATCH 3/3] wifi: iwlwifi: log LINK_CONFIG diagnostics
+
+---
+ drivers/net/wireless/intel/iwlwifi/mvm/link.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/link.c b/drivers/net/wireless/intel/iwlwifi/mvm/link.c
+index acbfd6b..01c3512 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/link.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/link.c
+@@ -232,6 +232,13 @@ int iwl_mvm_link_changed(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	if (cmd_ver < 2)
+ 		cmd.listen_lmac = cpu_to_le32(link_info->listen_lmac);
+ 
++	IWL_INFO(mvm,
++		 "AX101-LINK: ver=%u phy=%u band=%d cck=0x%x ofdm=0x%x mask=0x%x active=%u\n",
++		 cmd_ver, le32_to_cpu(cmd.phy_id),
++		 phyctxt && phyctxt->channel ? phyctxt->channel->band : -1,
++		 le32_to_cpu(cmd.cck_rates), le32_to_cpu(cmd.ofdm_rates),
++		 changes, active);
++
+ 	ret = iwl_mvm_link_cmd_send(mvm, &cmd, FW_CTXT_ACTION_MODIFY);
+ 	if (!ret && (changes & LINK_CONTEXT_MODIFY_ACTIVE))
+ 		link_info->active = active;

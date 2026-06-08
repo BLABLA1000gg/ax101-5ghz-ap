@@ -1,0 +1,165 @@
+diff --git a/drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h b/drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h
+index 184db5a..33cf615 100644
+--- a/drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h
++++ b/drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h
+@@ -439,6 +439,7 @@ enum iwl_link_ctx_flags {
+  * @listen_lmac: indicates whether the link should be allocated on the Listen
+  *	Lmac or on the Main Lmac. Cannot be changed on an active Link.
+  *	Relevant only for eSR.
++ * @reserved1: in version 2, listen_lmac became reserved
+  * @cck_rates: basic rates available for CCK
+  * @ofdm_rates: basic rates available for OFDM
+  * @cck_short_preamble: 1 for enabling short preamble, 0 otherwise
+@@ -464,10 +465,10 @@ enum iwl_link_ctx_flags {
+  * @bssid_index: index of the associated VAP
+  * @bss_color: 11ax AP ID that is used in the HE SIG-A to mark inter BSS frame
+  * @spec_link_id: link_id as the AP knows it
+- * @reserved: alignment
++ * @reserved2: alignment
+  * @ibss_bssid_addr: bssid for ibss
+  * @reserved_for_ibss_bssid_addr: reserved
+- * @reserved1: reserved for future use
++ * @reserved3: reserved for future use
+  */
+ struct iwl_link_config_cmd {
+ 	__le32 action;
+@@ -478,7 +479,10 @@ struct iwl_link_config_cmd {
+ 	__le16 reserved_for_local_link_addr;
+ 	__le32 modify_mask;
+ 	__le32 active;
+-	__le32 listen_lmac;
++	union {
++		__le32 listen_lmac;
++		__le32 reserved1;
++	};
+ 	__le32 cck_rates;
+ 	__le32 ofdm_rates;
+ 	__le32 cck_short_preamble;
+@@ -504,11 +508,13 @@ struct iwl_link_config_cmd {
+ 	u8 bssid_index;
+ 	u8 bss_color;
+ 	u8 spec_link_id;
+-	u8 reserved;
++	u8 reserved2;
+ 	u8 ibss_bssid_addr[6];
+ 	__le16 reserved_for_ibss_bssid_addr;
+-	__le32 reserved1[8];
+-} __packed; /* LINK_CONTEXT_CONFIG_CMD_API_S_VER_1 */
++	__le32 reserved3[8];
++} __packed; /* LINK_CONTEXT_CONFIG_CMD_API_S_VER_1 and
++	     * LINK_CONTEXT_CONFIG_CMD_API_S_VER_2
++	     */
+ 
+ /* Currently FW supports link ids in the range 0-3 and can have
+  * at most two active links for each vif.
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/link.c b/drivers/net/wireless/intel/iwlwifi/mvm/link.c
+index 4ab55a1..01c3512 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/link.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/link.c
+@@ -53,6 +53,8 @@ int iwl_mvm_add_link(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	unsigned int link_id = link_conf->link_id;
+ 	struct iwl_mvm_vif_link_info *link_info = mvmvif->link[link_id];
+ 	struct iwl_link_config_cmd cmd = {};
++	unsigned int cmd_id = WIDE_ID(MAC_CONF_GROUP, LINK_CONFIG_CMD);
++	u8 cmd_ver = iwl_fw_lookup_cmd_ver(mvm->fw, cmd_id, 1);
+ 
+ 	if (WARN_ON_ONCE(!link_info))
+ 		return -EINVAL;
+@@ -84,7 +86,8 @@ int iwl_mvm_add_link(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	if (vif->type == NL80211_IFTYPE_ADHOC && link_conf->bssid)
+ 		memcpy(cmd.ibss_bssid_addr, link_conf->bssid, ETH_ALEN);
+ 
+-	cmd.listen_lmac = cpu_to_le32(link_info->listen_lmac);
++	if (cmd_ver < 2)
++		cmd.listen_lmac = cpu_to_le32(link_info->listen_lmac);
+ 
+ 	return iwl_mvm_link_cmd_send(mvm, &cmd, FW_CTXT_ACTION_ADD);
+ }
+@@ -100,6 +103,8 @@ int iwl_mvm_link_changed(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	struct iwl_link_config_cmd cmd = {};
+ 	u32 ht_flag, flags = 0, flags_mask = 0;
+ 	int ret;
++	unsigned int cmd_id = WIDE_ID(MAC_CONF_GROUP, LINK_CONFIG_CMD);
++	u8 cmd_ver = iwl_fw_lookup_cmd_ver(mvm->fw, cmd_id, 1);
+ 
+ 	if (WARN_ON_ONCE(!link_info ||
+ 			 link_info->fw_link_id == IWL_MVM_FW_LINK_ID_INVALID))
+@@ -146,7 +151,7 @@ int iwl_mvm_link_changed(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	if (vif->type == NL80211_IFTYPE_ADHOC && link_conf->bssid)
+ 		memcpy(cmd.ibss_bssid_addr, link_conf->bssid, ETH_ALEN);
+ 
+-	iwl_mvm_set_fw_basic_rates(mvm, vif, link_conf,
++	iwl_mvm_set_fw_basic_rates(mvm, vif, link_info,
+ 				   &cmd.cck_rates, &cmd.ofdm_rates);
+ 
+ 	cmd.cck_short_preamble = cpu_to_le32(link_conf->use_short_preamble);
+@@ -224,7 +229,15 @@ int iwl_mvm_link_changed(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+ 	cmd.flags = cpu_to_le32(flags);
+ 	cmd.flags_mask = cpu_to_le32(flags_mask);
+ 	cmd.spec_link_id = link_conf->link_id;
+-	cmd.listen_lmac = cpu_to_le32(link_info->listen_lmac);
++	if (cmd_ver < 2)
++		cmd.listen_lmac = cpu_to_le32(link_info->listen_lmac);
++
++	IWL_INFO(mvm,
++		 "AX101-LINK: ver=%u phy=%u band=%d cck=0x%x ofdm=0x%x mask=0x%x active=%u\n",
++		 cmd_ver, le32_to_cpu(cmd.phy_id),
++		 phyctxt && phyctxt->channel ? phyctxt->channel->band : -1,
++		 le32_to_cpu(cmd.cck_rates), le32_to_cpu(cmd.ofdm_rates),
++		 changes, active);
+ 
+ 	ret = iwl_mvm_link_cmd_send(mvm, &cmd, FW_CTXT_ACTION_MODIFY);
+ 	if (!ret && (changes & LINK_CONTEXT_MODIFY_ACTIVE))
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/mac-ctxt.c b/drivers/net/wireless/intel/iwlwifi/mvm/mac-ctxt.c
+index 60472c8..5a9955d 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mac-ctxt.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mac-ctxt.c
+@@ -401,19 +401,18 @@ static void iwl_mvm_ack_rates(struct iwl_mvm *mvm,
+ }
+ 
+ void iwl_mvm_set_fw_basic_rates(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+-				struct ieee80211_bss_conf *link_conf,
++				struct iwl_mvm_vif_link_info *link_info,
+ 				__le32 *cck_rates, __le32 *ofdm_rates)
+ {
+-	struct ieee80211_chanctx_conf *chanctx;
++	struct iwl_mvm_phy_ctxt *phy_ctxt;
+ 	u8 cck_ack_rates = 0, ofdm_ack_rates = 0;
++	enum nl80211_band band = NL80211_BAND_2GHZ;
+ 
+-	rcu_read_lock();
+-	chanctx = rcu_dereference(link_conf->chanctx_conf);
+-	iwl_mvm_ack_rates(mvm, vif, chanctx ? chanctx->def.chan->band
+-					    : NL80211_BAND_2GHZ,
+-			  &cck_ack_rates, &ofdm_ack_rates);
++	phy_ctxt = link_info->phy_ctxt;
++	if (phy_ctxt && phy_ctxt->channel)
++		band = phy_ctxt->channel->band;
+ 
+-	rcu_read_unlock();
++	iwl_mvm_ack_rates(mvm, vif, band, &cck_ack_rates, &ofdm_ack_rates);
+ 
+ 	*cck_rates = cpu_to_le32((u32)cck_ack_rates);
+ 	*ofdm_rates = cpu_to_le32((u32)ofdm_ack_rates);
+@@ -551,7 +550,7 @@ static void iwl_mvm_mac_ctxt_cmd_common(struct iwl_mvm *mvm,
+ 	else
+ 		eth_broadcast_addr(cmd->bssid_addr);
+ 
+-	iwl_mvm_set_fw_basic_rates(mvm, vif, &vif->bss_conf, &cmd->cck_rates,
++	iwl_mvm_set_fw_basic_rates(mvm, vif, &mvmvif->deflink, &cmd->cck_rates,
+ 				   &cmd->ofdm_rates);
+ 
+ 	cmd->cck_short_preamble =
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h b/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
+index bace9d0..9c3fc41 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
+@@ -1796,7 +1796,7 @@ int iwl_mvm_phy_send_rlc(struct iwl_mvm *mvm, struct iwl_mvm_phy_ctxt *ctxt,
+ void iwl_mvm_prepare_mac_removal(struct iwl_mvm *mvm,
+ 				 struct ieee80211_vif *vif);
+ void iwl_mvm_set_fw_basic_rates(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
+-				struct ieee80211_bss_conf *link_conf,
++				struct iwl_mvm_vif_link_info *link_info,
+ 				__le32 *cck_rates, __le32 *ofdm_rates);
+ void iwl_mvm_set_fw_protection_flags(struct iwl_mvm *mvm,
+ 				     struct ieee80211_vif *vif,

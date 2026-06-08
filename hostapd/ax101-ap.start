@@ -1,0 +1,4 @@
+#!/bin/sh
+# Auto-start 2.4GHz AP on AX101
+sleep 10
+hostapd -B /etc/hostapd/hostapd_2ghz.conf
