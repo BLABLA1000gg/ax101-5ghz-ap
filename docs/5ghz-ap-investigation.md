@@ -75,11 +75,73 @@ Condition: band=5GHz AND active=1 AND mac_type != FW_MAC_TYPE_LISTENER
 - Manually inject beacons every 100ms via Python/raw socket
 - Problem: no standard STA association possible, no functional AP
 
+### Round 4 — Backport Driver + Firmware 89 (backport-iwlwifi master, 2026-06-08)
+
+After the upstream bug report ([bugzilla.kernel.org #221622](https://bugzilla.kernel.org/show_bug.cgi?id=221622)),
+Intel developer Emmanuel Grumbach suggested testing the
+[backport-iwlwifi tree](https://git.kernel.org/pub/scm/linux/kernel/git/iwlwifi/backport-iwlwifi.git/).
+
+**Setup:** backport-iwlwifi `37aeb67` on kernel 6.6.142, firmware `89.e9cec78e.0`
+
+#### Key difference from firmware 83
+
+With firmware 89, the device **is** LAR-capable (`iwl_mvm_is_lar_supported()` → true),
+so the wiphy is registered as `REGULATORY_WIPHY_SELF_MANAGED`. The driver takes the
+firmware's self-reported regulatory domain as authoritative.
+
+```
+$ iw reg get
+phy#N (self-managed)
+country 00: DFS-UNSET
+    (5170 - 5190 @ 80) ... PASSIVE-SCAN
+    (5190 - 5210 @ 80) ... PASSIVE-SCAN
+    [all 5GHz bands: PASSIVE-SCAN]
+```
+
+The firmware reports `PASSIVE-SCAN` (= `NO-IR`) for **all** 5GHz channels.
+
+#### LARI DSM interception test
+
+`DSM_FUNC_ACTIVATE_CHANNEL` (func=8) is intercepted via kretprobe on
+`iwl_bios_get_dsm`, forcing the return value to `0x1f` (all bands active)
+and return code 0 (success):
+
+```
+lari_kprobe: iwl_bios_get_dsm func=8 intercepted, val=0x1f
+```
+
+**Result:** The firmware ignores the forced LARI value and still reports
+`PASSIVE-SCAN` for all 5GHz channels in its self-managed regulatory domain.
+The channel flags in the wiphy remain `IEEE80211_CHAN_NO_IR` regardless.
+
+#### NVM parse investigation
+
+The `NO-IR` flag for 5GHz originates in `iwl-nvm-parse.c`:
+
+```c
+if (!(nvm_flags & NVM_CHANNEL_ACTIVE))
+    flags |= IEEE80211_CHAN_NO_IR;
+```
+
+Even after patching this check to skip 5GHz channels, the regulatory domain
+sent back by the firmware still imposes `PASSIVE-SCAN`. With `REGULATORY_WIPHY_SELF_MANAGED`
+active, the firmware's domain overrides the driver-level channel flags.
+
+#### Conclusion for firmware 89
+
+The OTP register `CNVI_SCU_SEQ_DATA_DW9 = 0x10` is enforced at the **firmware level**,
+not just in the driver. Firmware 89 does not add a code path to allow 5GHz AP
+for this SKU even when LARI returns `chan_state_active_bitmap = 0x1f`.
+
+The restriction is by design for this AX101 variant (`so-a0-hr-b0`, subsystem `8086:0244`).
+
 ## Conclusion
 
 ```
 DW9 = 0x10 (OTP) → "5GHz AP capable" bit NOT set
-                 → UMAC asserts on LINK_CONFIG active=1 for 5GHz
+                 → UMAC asserts on LINK_CONFIG active=1 for 5GHz (fw 83)
+                 → Firmware 89: self-managed, reports PASSIVE-SCAN for all 5GHz
+                 → LARI DSM func=8 (ACTIVATE_CHANNEL=0x1f) does not override OTP
                  → All mac_types except LISTENER are affected
                  → LISTENER cannot transmit beacons
                  → 5GHz AP is IMPOSSIBLE on this hardware variant
@@ -88,6 +150,8 @@ DW9 = 0x10 (OTP) → "5GHz AP capable" bit NOT set
 **This AX101 variant (`so-a0-hr-b0`) supports only:**
 - ✅ 2.4GHz AP
 - ✅ 5GHz STA / Monitor (RX)
+
+**Upstream report:** [bugzilla.kernel.org #221622](https://bugzilla.kernel.org/show_bug.cgi?id=221622)
 
 ## Assert Code Reference
 
