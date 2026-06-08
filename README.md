@@ -4,6 +4,8 @@ This repository documents how to run the Intel AX101 (PCI `8086:54f0`, subsystem
 as a **Wi-Fi Access Point** on Alpine Linux 6.6.142, along with a full investigation
 of why 5GHz AP mode is hardware-blocked on this device variant.
 
+> **Upstream bug report:** [bugzilla.kernel.org #221622](https://bugzilla.kernel.org/show_bug.cgi?id=221622)
+
 ## Hardware
 
 | Property | Value |
